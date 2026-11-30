@@ -182,3 +182,9 @@ td a:hover { color: var(--accent); }
   .hide-sm { display: none; }
 }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--navy); color: #fff; padding: 10px 20px; border-radius: 20px; font-size: 14px; z-index: 50; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: calc(100% - 32px); }
+.acct { margin: auto 6px 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; background: #343a41; }
+.acct + .side-cta { margin-top: 0; }
+.acct[data-state="ok"] { color: #7fe0cc; }
+.acct[data-state="error"], .acct[data-state="offline"] { color: #ffb4a3; }
+.auth { max-width: 520px; margin: auto; }
+.auth label { display: grid; gap: 4px; font-size: 14px; }

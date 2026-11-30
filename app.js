@@ -14,6 +14,7 @@ const LIB = {
   pdf: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
   pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
   mammoth: 'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js',
+  supabase: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js',
 };
 const scripts = {};
 const loadScript = src => scripts[src] ||= new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ko(new Error('No se pudo cargar ' + src)); document.head.append(s); });
@@ -58,7 +59,7 @@ function chunks(n) {
 }
 
 /* ---------------- estado + índice ---------------- */
-let notes = [], byId = new Map(), mini;
+let notes = [], byId = new Map(), mini, webIds = new Set();
 const hidden = new Set(ls.get('pp_hidden', []));
 function toast(msg) {
   const t = Object.assign(document.createElement('div'), { className: 'toast', textContent: msg });
@@ -69,6 +70,7 @@ async function loadAll() {
   let web = [];
   try { const r = await fetch('data/apuntes.json', { cache: 'no-cache' }); if (r.ok) web = (await r.json()).notes || []; } catch {}
   web.forEach(n => n.web = true);
+  webIds = new Set(web.map(n => n.id));
   const local = await dbAll().catch(() => []);
   // la copia local gana; los publicados que borraste aquí se ocultan (y no salen al exportar)
   byId = new Map([...web, ...local].filter(n => !hidden.has(n.id)).map(n => [n.id, n]));
@@ -207,7 +209,201 @@ function makeQuiz(cards, count) {
 const DAYS = [0, 0, 1, 3, 7, 16, 35];
 const progress = ls.get('pp_progress', {});
 const isDue = c => !progress[c.id] || progress[c.id].due <= Date.now();
-const grade = (c, ok) => { const box = ok ? Math.min(6, (progress[c.id]?.box || 1) + 1) : 1; progress[c.id] = { box, due: Date.now() + DAYS[box] * 864e5 }; ls.set('pp_progress', progress); };
+const grade = (c, ok) => {
+  const box = ok ? Math.min(6, (progress[c.id]?.box || 1) + 1) : 1;
+  progress[c.id] = { box, due: Date.now() + DAYS[box] * 864e5, t: Date.now() };
+  ls.set('pp_progress', progress); queueProgress();
+};
+
+/* ---------------- nube: cuenta y sincronización (Supabase, opcional) ----------------
+   IndexedDB sigue siendo la copia rápida/offline. Un apunte con `owner` ya está en la nube de esa usuaria;
+   sin `owner` = solo en este navegador (se sube en la próxima sincronización). */
+const CFG = window.PP_CONFIG || {};
+const cloudOn = !!(CFG.supabaseUrl && CFG.supabaseKey);
+let sb = null, user = null, syncing = null, progTimer;
+const sync$ = { state: cloudOn ? 'out' : 'off', msg: '', at: 0 };
+const here = location.origin + location.pathname;
+const currentRoute = () => location.hash.replace(/^#\/?/, '').split('/')[0];
+
+function setSync(state, msg = '') {
+  Object.assign(sync$, { state, msg });
+  if (state === 'ok') sync$.at = Date.now();
+  const label = { off: '', out: '☁ Inicia sesión para sincronizar', syncing: '⟳ Sincronizando…', ok: '☁ Sincronizado', error: '⚠ Error al sincronizar', offline: '⚠ Sin conexión (guardado aquí)' }[state];
+  const a = $('#acct'); a.hidden = !label; a.textContent = label; a.dataset.state = state;
+  if (location.hash === '#/cuenta') route();
+}
+
+async function cloudInit() {
+  if (!cloudOn) return;
+  try { await loadScript(LIB.supabase); } catch { return setSync('offline'); }
+  sb = supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { flowType: 'pkce' } });
+  setSync('out');
+  sb.auth.onAuthStateChange((ev, session) => {
+    if (ev === 'PASSWORD_RECOVERY') location.hash = '#/cuenta/nueva-clave';
+    const changed = (session?.user?.id || null) !== (user?.id || null);
+    user = session?.user || null;
+    // fuera del callback: Supabase recomienda no llamar a la API dentro de él
+    if (changed) setTimeout(() => user ? sync() : setSync('out'));
+  });
+  addEventListener('online', () => sync());
+  // al volver a la pestaña, trae lo que hayas cambiado en otro dispositivo
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - sync$.at > 60e3) sync(); });
+}
+
+const toRow = n => ({ user_id: user.id, id: n.id, title: n.title, subject: n.subject, text: n.text, file: n.file || null, orig_size: n.origSize || null, added: n.added || Date.now() });
+const fromRow = r => ({ id: r.id, title: r.title, subject: r.subject, text: r.text, file: r.file, origSize: r.orig_size, added: r.added, owner: user.id });
+const sync = () => syncing ||= doSync().finally(() => syncing = null);
+
+async function doSync() {
+  if (!sb || !user) return;
+  setSync('syncing');
+  try {
+    const cloudIds = new Set();
+    for (let from = 0; ; from += 1000) { // la API devuelve como mucho 1000 filas por consulta
+      const { data, error } = await sb.from('notes').select('id').range(from, from + 999);
+      if (error) throw error;
+      data.forEach(r => cloudIds.add(r.id));
+      if (data.length < 1000) break;
+    }
+    const local = await dbAll(), localIds = new Set(local.map(n => n.id));
+    let changed = false;
+
+    // 1) subir lo que solo está aquí (en lotes de ~2 MB)
+    let batch = [], size = 0;
+    const flush = async () => {
+      if (!batch.length) return;
+      const { error } = await sb.from('notes').upsert(batch.map(toRow), { onConflict: 'user_id,id' });
+      if (error) throw error;
+      for (const n of batch) await dbPut({ ...n, owner: user.id });
+      batch = []; size = 0;
+    };
+    for (const n of local.filter(n => !n.owner)) { batch.push(n); size += n.text.length; if (size > 2e6 || batch.length >= 50) await flush(); }
+    await flush();
+
+    // 2) lo que se borró desde otro dispositivo
+    for (const n of local) if (n.owner === user.id && !cloudIds.has(n.id)) { await dbDel(n.id); changed = true; }
+
+    // 3) bajar lo que falta aquí
+    const missing = [...cloudIds].filter(id => !localIds.has(id));
+    for (let i = 0; i < missing.length; i += 25) {
+      const { data, error } = await sb.from('notes').select('*').in('id', missing.slice(i, i + 25));
+      if (error) throw error;
+      for (const r of data) await dbPut(fromRow(r));
+      changed = true;
+    }
+
+    await syncProgress();
+    if (changed || local.some(n => !n.owner)) {
+      await loadAll();
+      if (['', 'inicio', 'apuntes'].includes(currentRoute())) route();
+      else if (changed) toast('Tus apuntes se actualizaron desde la nube');
+    }
+    setSync('ok');
+  } catch (err) {
+    console.error(err);
+    setSync(navigator.onLine ? 'error' : 'offline', err.message || String(err));
+  }
+}
+
+async function syncProgress() {
+  const { data, error } = await sb.from('progress').select('data').maybeSingle();
+  if (error) throw error;
+  const remote = data?.data || {};
+  for (const [k, v] of Object.entries(remote.cards || {})) if (!progress[k] || (v.t || 0) > (progress[k].t || 0)) progress[k] = v;
+  (remote.seen || []).forEach(id => seen.add(id));
+  ls.set('pp_progress', progress); ls.set('pp_seen', [...seen]);
+  const { error: e2 } = await sb.from('progress').upsert({ user_id: user.id, data: { cards: progress, seen: [...seen] }, updated_at: new Date().toISOString() });
+  if (e2) throw e2;
+}
+function queueProgress() {
+  if (!user) return;
+  clearTimeout(progTimer);
+  progTimer = setTimeout(() => syncProgress().catch(err => setSync('error', err.message)), 3000);
+}
+
+async function removeNote(n) {
+  if (n.owner) {
+    if (!sb || !user) throw new Error('Inicia sesión para borrar apuntes de tu cuenta');
+    const { error } = await sb.from('notes').delete().eq('id', n.id);
+    if (error) throw error;
+  }
+  await dbDel(n.id);
+  if (webIds.has(n.id)) { hidden.add(n.id); ls.set('pp_hidden', [...hidden]); }
+}
+
+async function logout() {
+  await sync();
+  if (sync$.state !== 'ok') return toast('No se pudo sincronizar. Conéctate antes de cerrar sesión para no perder cambios.');
+  for (const n of await dbAll()) if (n.owner === user.id) await dbDel(n.id); // siguen en la nube
+  for (const k in progress) delete progress[k];
+  seen.clear(); ls.set('pp_progress', {}); ls.set('pp_seen', []);
+  await sb.auth.signOut();
+  await loadAll(); location.hash = '#/inicio'; route();
+  toast('Sesión cerrada. Tus apuntes siguen guardados en tu cuenta.');
+}
+
+const authError = e => ({
+  'Invalid login credentials': 'Correo o contraseña incorrectos.',
+  'Email not confirmed': 'Aún no confirmaste tu correo: revisa tu bandeja (y spam).',
+  'User already registered': 'Ese correo ya tiene cuenta: usa «Entrar».',
+  'Signups not allowed for this instance': 'El registro de cuentas nuevas está cerrado.',
+}[e.message] || e.message);
+
+function account(sub) {
+  const box = inner => view.innerHTML = `<div class="card pad stack auth">${inner}</div>`;
+  if (!cloudOn) return box(`<h1>Cuenta y sincronización</h1>
+    <p>La sincronización todavía no está configurada. Sigue los pasos de <b>SINCRONIZACION.md</b> y rellena <code>config.js</code>.</p>
+    <p class="muted">Mientras tanto, tus apuntes se guardan solo en este navegador.</p>`);
+  if (!sb) return box(`<h1>Cuenta</h1><p>No se pudo conectar con el servidor. Tus apuntes siguen disponibles en este navegador; vuelve a intentarlo con conexión.</p>`);
+  const msg = (t, bad) => { $('#authmsg').textContent = t; $('#authmsg').style.color = bad ? 'var(--bad)' : ''; };
+
+  if (sub === 'nueva-clave' && user) {
+    box(`<h1>Nueva contraseña</h1><form id="pwf" class="stack"><label>Contraseña nueva<input class="input" type="password" id="pw" minlength="6" required autocomplete="new-password"></label>
+      <button class="btn primary">Guardar</button><p id="authmsg" class="muted"></p></form>`);
+    return $('#pwf').onsubmit = async ev => {
+      ev.preventDefault();
+      const { error } = await sb.auth.updateUser({ password: $('#pw').value });
+      if (error) return msg(authError(error), true);
+      toast('Contraseña cambiada'); location.hash = '#/cuenta';
+    };
+  }
+
+  if (user) {
+    const mine = notes.filter(n => n.owner === user.id).length, pending = notes.filter(n => !n.owner && !n.web).length;
+    box(`<h1>Tu cuenta</h1><p>Conectada como <b>${esc(user.email)}</b></p>
+      <div class="row"><span class="badge">${esc($('#acct').textContent)}</span>${sync$.at ? `<span class="muted">Última vez: ${new Date(sync$.at).toLocaleTimeString()}</span>` : ''}</div>
+      ${sync$.msg && sync$.state !== 'ok' ? `<p style="color:var(--bad)">${esc(sync$.msg)}</p>` : ''}
+      <p class="muted">${mine} apuntes guardados en tu cuenta${pending ? ` · ${pending} pendientes de subir` : ''}. Se sincronizan solos al subir o borrar apuntes y al volver a esta pestaña, junto con tu progreso de flashcards y quizzes.</p>
+      <div class="row"><button class="btn primary" id="syncnow">Sincronizar ahora</button><span class="spacer"></span><button class="btn danger" id="logout">Cerrar sesión</button></div>`);
+    $('#syncnow').onclick = () => sync();
+    $('#logout').onclick = logout;
+    return;
+  }
+
+  box(`<h1>Inicia sesión</h1><p class="muted">Tus apuntes se guardan en tu cuenta privada y se sincronizan entre tus dispositivos. Los que ya tienes en este navegador se suben solos al entrar.</p>
+    <form id="auth" class="stack">
+      <label>Correo<input class="input" type="email" id="em" required autocomplete="email"></label>
+      <label>Contraseña<input class="input" type="password" id="pw" minlength="6" required autocomplete="current-password"></label>
+      <div class="row"><button class="btn primary" data-act="in">Entrar</button><button class="btn" data-act="up">Crear cuenta</button><span class="spacer"></span><button type="button" class="btn ghost" id="forgot">¿Olvidaste la contraseña?</button></div>
+      <p id="authmsg" class="muted"></p></form>`);
+  $('#auth').onsubmit = async ev => {
+    ev.preventDefault();
+    const email = $('#em').value.trim(), password = $('#pw').value, up = ev.submitter?.dataset.act === 'up';
+    msg('Un momento…');
+    const { data, error } = up
+      ? await sb.auth.signUp({ email, password, options: { emailRedirectTo: here } })
+      : await sb.auth.signInWithPassword({ email, password });
+    if (error) return msg(authError(error), true);
+    if (up && !data.session) return msg('Te enviamos un correo para confirmar la cuenta. Ábrelo en este mismo navegador.');
+    location.hash = '#/cuenta';
+  };
+  $('#forgot').onclick = async () => {
+    const email = $('#em').value.trim();
+    if (!email) return msg('Escribe primero tu correo.', true);
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: here });
+    msg(error ? authError(error) : 'Te enviamos un correo para cambiar la contraseña. Ábrelo en este mismo navegador.', !!error);
+  };
+}
 
 /* ---------------- UI compartida ---------------- */
 const view = $('#view');
@@ -281,7 +477,7 @@ function list(sub) {
     <table><thead><tr><th>Título</th><th class="hide-sm">Asignatura</th><th class="hide-sm">Texto guardado</th><th></th></tr></thead><tbody>
     ${ns.map(n => `<tr data-t="${esc(norm(n.title))}"><td><a href="${noteLink(n)}">${esc(n.title)}</a></td><td class="hide-sm">${esc(n.subject)}</td>
       <td class="hide-sm muted">${(n.text.length / 1024).toFixed(0)} KB${n.origSize ? ` <span title="tamaño del archivo original">(orig. ${(n.origSize / 1048576).toFixed(1)} MB)</span>` : ''}</td>
-      <td>${n.web ? '<span class="badge">publicado</span> ' : ''}<button class="btn ghost" data-del="${esc(n.id)}" title="Eliminar">🗑</button></td></tr>`).join('')}
+      <td>${n.web ? '<span class="badge">publicado</span> ' : ''}${user && !n.owner && !n.web ? '<span class="badge" title="Se subirá en la próxima sincronización">sin subir</span> ' : ''}<button class="btn ghost" data-del="${esc(n.id)}" title="Eliminar">🗑</button></td></tr>`).join('')}
     </tbody></table></div>`;
   $('#filter').oninput = e => { const q = norm(e.target.value); $$('tbody tr').forEach(tr => tr.hidden = !tr.dataset.t.includes(q)); };
   // Confirmación con doble clic en la página: confirm() no se muestra en algunos navegadores integrados.
@@ -291,8 +487,7 @@ function list(sub) {
       return setTimeout(() => { delete b.dataset.sure; b.textContent = '🗑'; b.classList.remove('danger'); }, 4000);
     }
     const n = byId.get(b.dataset.del);
-    await dbDel(n.id);
-    if (n.web) { hidden.add(n.id); ls.set('pp_hidden', [...hidden]); }
+    try { await removeNote(n); } catch (err) { return toast('No se pudo borrar: ' + (err.message || err)); }
     await loadAll(); list(sub); toast(`Eliminado: ${n.title}`);
   });
 }
@@ -300,7 +495,7 @@ function list(sub) {
 function viewer(id, s, e) {
   const n = byId.get(id);
   if (!n) return view.innerHTML = emptyState('No encontré ese apunte');
-  seen.add(id); ls.set('pp_seen', [...seen]);
+  if (!seen.has(id)) { seen.add(id); ls.set('pp_seen', [...seen]); queueProgress(); }
   const bs = blocks(n), sameSub = notes.filter(x => x.subject === n.subject), idx = sameSub.indexOf(n), next = sameSub[idx + 1];
   s = s == null ? -1 : +s; e = e == null ? -1 : +e;
   view.innerHTML = `
@@ -465,8 +660,10 @@ function upload() {
         <div class="row center"><label class="btn primary">Elegir archivos<input type="file" id="files" multiple accept=".pdf,.docx,.txt,.md" hidden></label>
         <label class="btn">Elegir carpeta<input type="file" id="dir" webkitdirectory multiple hidden></label></div></div>
       <ul class="log" id="log"></ul></div>
-    <div class="card pad stack"><div><h2>Publicar y copia de seguridad</h2>
-      <p class="muted">Lo que subes aquí queda guardado en <b>este navegador</b>. Para que aparezca en la web publicada (y en cualquier dispositivo), exporta y reemplaza <code>data/apuntes.json</code> en el repositorio.</p></div>
+    <div class="card pad stack"><div><h2>Dónde se guardan</h2>
+      <p class="muted">${user ? `Se guardan en <b>tu cuenta</b> (${esc(user.email)}) y se sincronizan entre tus dispositivos. Exportar sirve como copia extra.`
+        : cloudOn ? `Ahora mismo solo en <b>este navegador</b>. <a href="#/cuenta" style="color:var(--accent)">Inicia sesión</a> para guardarlos en tu cuenta y verlos en cualquier dispositivo.`
+        : `Se guardan en <b>este navegador</b>. Exporta de vez en cuando como copia de seguridad.`}</p></div>
       <div class="row"><button class="btn primary" id="exp">⇩ Exportar apuntes.json</button><label class="btn">⇧ Importar .json<input type="file" id="imp" accept=".json" hidden></label><span class="muted" id="usage"></span></div></div></div>`;
   const drop = $('#drop');
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
@@ -475,16 +672,16 @@ function upload() {
   $('#files').onchange = e => importFiles([...e.target.files]);
   $('#dir').onchange = e => importFiles([...e.target.files].filter(f => /\.(pdf|docx|txt|md)$/i.test(f.name)));
   $('#exp').onclick = () => {
-    const data = JSON.stringify({ version: 1, exported: new Date().toISOString(), notes: notes.map(({ _b, _c, web, ...n }) => n) });
+    const data = JSON.stringify({ version: 1, exported: new Date().toISOString(), notes: notes.map(({ _b, _c, web, owner, ...n }) => n) });
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type: 'application/json' })), download: 'apuntes.json' });
     a.click(); URL.revokeObjectURL(a.href);
   };
   $('#imp').onchange = async e => {
     try {
       const ns = (JSON.parse(await e.target.files[0].text()).notes || []).filter(n => n && typeof n.id === 'string' && typeof n.title === 'string' && typeof n.text === 'string');
-      for (const n of ns) await dbPut({ ...n, subject: String(n.subject || 'General') });
+      for (const { owner, ...n } of ns) await dbPut({ ...n, subject: String(n.subject || 'General') });
       ns.forEach(n => hidden.delete(n.id)); ls.set("pp_hidden", [...hidden]);
-      await loadAll(); toast(`Importados ${ns.length} apuntes.`);
+      await loadAll(); toast(`Importados ${ns.length} apuntes.`); sync();
     } catch (err) { toast('Archivo no válido: ' + err.message); }
   };
   navigator.storage?.estimate?.().then(({ usage }) => $('#usage').textContent = `Ocupado en este navegador: ${(usage / 1048576).toFixed(1)} MB`);
@@ -504,11 +701,11 @@ async function importFiles(files) {
       li.textContent = `✓ ${f.name} — ${(f.size / 1024).toFixed(0)} KB → ${(text.length / 1024).toFixed(0)} KB de texto`; added++;
     } catch (err) { li.textContent = `✗ ${f.name}: ${err.message}`; li.style.color = 'var(--bad)'; }
   }
-  if (added) { await loadAll(); $('#subs').innerHTML = subjects().map(s => `<option value="${esc(s)}">`).join(''); }
+  if (added) { await loadAll(); $('#subs').innerHTML = subjects().map(s => `<option value="${esc(s)}">`).join(''); sync(); }
 }
 
 /* ---------------- router ---------------- */
-const routes = { inicio: home, apuntes: list, apunte: viewer, consultor: chat, flashcards: flash, quiz, subir: upload, buscar: results };
+const routes = { inicio: home, apuntes: list, apunte: viewer, consultor: chat, flashcards: flash, quiz, subir: upload, buscar: results, cuenta: account };
 function route() {
   const [name, ...args] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   (routes[name] || home)(...args);
@@ -519,4 +716,4 @@ function route() {
 $('#search').onsubmit = e => { e.preventDefault(); location.hash = '#/buscar/' + enc($('#q').value); };
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
 window.onhashchange = route;
-loadAll().then(route).catch(err => view.innerHTML = `<div class="card pad">Error al cargar: ${esc(err.message)}</div>`);
+loadAll().then(route).then(cloudInit).catch(err => view.innerHTML = `<div class="card pad">Error al cargar: ${esc(err.message)}</div>`);

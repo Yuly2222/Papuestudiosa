@@ -8,7 +8,13 @@ Web estática para estudiar tus apuntes: búsqueda por contenido, consultor tipo
 - **Flashcards**: salen de definiciones (`X es…`, `X: …`), títulos y frases clave. Repaso espaciado (Leitner).
 - **Quizzes**: opción múltiple a partir de esas tarjetas.
 
-## Publicar gratis (GitHub Pages)
+## Cuentas y sincronización privada
+Opcional y gratis con Supabase: tus apuntes y tu progreso quedan en una cuenta privada y se sincronizan entre dispositivos (también funciona sin conexión). Pasos en [SINCRONIZACION.md](SINCRONIZACION.md).
+
+## Publicar gratis (Vercel o GitHub Pages)
+En Vercel: importa el repositorio, Framework «Other», Deploy. Sin compilación.
+
+Apuntes públicos (opcional, sin cuenta):
 1. Settings → Pages → Branch `main` / root.
 2. Sube apuntes en la web → **Exportar apuntes.json** → reemplaza `data/apuntes.json` y haz commit.
    Así se ven en cualquier dispositivo. Lo que no exportes queda solo en ese navegador.
