@@ -59,13 +59,19 @@ function chunks(n) {
 
 /* ---------------- estado + índice ---------------- */
 let notes = [], byId = new Map(), mini;
+const hidden = new Set(ls.get('pp_hidden', []));
+function toast(msg) {
+  const t = Object.assign(document.createElement('div'), { className: 'toast', textContent: msg });
+  document.body.append(t); setTimeout(() => t.remove(), 4000);
+}
 
 async function loadAll() {
   let web = [];
   try { const r = await fetch('data/apuntes.json', { cache: 'no-cache' }); if (r.ok) web = (await r.json()).notes || []; } catch {}
   web.forEach(n => n.web = true);
   const local = await dbAll().catch(() => []);
-  byId = new Map([...web, ...local].map(n => [n.id, n])); // la copia local gana
+  // la copia local gana; los publicados que borraste aquí se ocultan (y no salen al exportar)
+  byId = new Map([...web, ...local].filter(n => !hidden.has(n.id)).map(n => [n.id, n]));
   notes = [...byId.values()].sort((a, b) => a.subject.localeCompare(b.subject) || a.title.localeCompare(b.title, 'es', { numeric: true }));
   mini = new MiniSearch({
     fields: ['title', 'subject', 'heading', 'text'],
@@ -275,13 +281,19 @@ function list(sub) {
     <table><thead><tr><th>Título</th><th class="hide-sm">Asignatura</th><th class="hide-sm">Texto guardado</th><th></th></tr></thead><tbody>
     ${ns.map(n => `<tr data-t="${esc(norm(n.title))}"><td><a href="${noteLink(n)}">${esc(n.title)}</a></td><td class="hide-sm">${esc(n.subject)}</td>
       <td class="hide-sm muted">${(n.text.length / 1024).toFixed(0)} KB${n.origSize ? ` <span title="tamaño del archivo original">(orig. ${(n.origSize / 1048576).toFixed(1)} MB)</span>` : ''}</td>
-      <td>${n.web ? '<span class="badge">publicado</span>' : `<button class="btn ghost" data-del="${esc(n.id)}" title="Eliminar">🗑</button>`}</td></tr>`).join('')}
+      <td>${n.web ? '<span class="badge">publicado</span> ' : ''}<button class="btn ghost" data-del="${esc(n.id)}" title="Eliminar">🗑</button></td></tr>`).join('')}
     </tbody></table></div>`;
   $('#filter').oninput = e => { const q = norm(e.target.value); $$('tbody tr').forEach(tr => tr.hidden = !tr.dataset.t.includes(q)); };
+  // Confirmación con doble clic en la página: confirm() no se muestra en algunos navegadores integrados.
   $$('[data-del]').forEach(b => b.onclick = async () => {
+    if (!b.dataset.sure) {
+      b.dataset.sure = 1; b.textContent = '¿Eliminar? Pulsa otra vez'; b.classList.add('danger');
+      return setTimeout(() => { delete b.dataset.sure; b.textContent = '🗑'; b.classList.remove('danger'); }, 4000);
+    }
     const n = byId.get(b.dataset.del);
-    if (!confirm(`¿Eliminar "${n.title}"? No se puede deshacer.`)) return;
-    await dbDel(n.id); await loadAll(); list(sub);
+    await dbDel(n.id);
+    if (n.web) { hidden.add(n.id); ls.set('pp_hidden', [...hidden]); }
+    await loadAll(); list(sub); toast(`Eliminado: ${n.title}`);
   });
 }
 
@@ -376,7 +388,7 @@ function flash(preId) {
   $('#go').onclick = () => {
     const all = picked().flatMap(cardsFor);
     const deck = $('#all').checked ? shuffle(all) : shuffle(all.filter(isDue));
-    if (!deck.length) return alert(all.length ? '¡Estás al día! Marca "Incluir las que no tocan hoy" para repasar igualmente.' : 'No se pudieron generar tarjetas de esos apuntes.');
+    if (!deck.length) return toast(all.length ? '¡Estás al día! Marca "Incluir las que no tocan hoy" para repasar igualmente.' : 'No se pudieron generar tarjetas de esos apuntes.');
     study(deck);
   };
   if (preId) $('#go').click();
@@ -409,7 +421,7 @@ function quiz(preId) {
   bindPicker();
   $('#go').onclick = () => {
     const qs = makeQuiz(picked().flatMap(cardsFor), +$('#num').value);
-    if (!qs.length) return alert('No hay suficiente contenido en esos apuntes para crear preguntas. Elige más apuntes.');
+    if (!qs.length) return toast('No hay suficiente contenido en esos apuntes para crear preguntas. Elige más apuntes.');
     runQuiz(qs);
   };
 }
@@ -471,8 +483,9 @@ function upload() {
     try {
       const ns = (JSON.parse(await e.target.files[0].text()).notes || []).filter(n => n && typeof n.id === 'string' && typeof n.title === 'string' && typeof n.text === 'string');
       for (const n of ns) await dbPut({ ...n, subject: String(n.subject || 'General') });
-      await loadAll(); alert(`Importados ${ns.length} apuntes.`);
-    } catch (err) { alert('Archivo no válido: ' + err.message); }
+      ns.forEach(n => hidden.delete(n.id)); ls.set("pp_hidden", [...hidden]);
+      await loadAll(); toast(`Importados ${ns.length} apuntes.`);
+    } catch (err) { toast('Archivo no válido: ' + err.message); }
   };
   navigator.storage?.estimate?.().then(({ usage }) => $('#usage').textContent = `Ocupado en este navegador: ${(usage / 1048576).toFixed(1)} MB`);
 }
