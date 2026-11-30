@@ -1,0 +1,13 @@
+{
+ "version": 1,
+ "notes": [
+  {
+   "id": "ejemplo-marketing",
+   "title": "Introducción al marketing digital",
+   "subject": "Marketing digital",
+   "text": "# Qué es el marketing digital\nEl marketing digital es el conjunto de estrategias de promoción de una marca que se realizan en medios y canales de internet.\nSu objetivo es atraer, convertir y fidelizar clientes usando herramientas como el correo electrónico, las redes sociales y los buscadores.\n# Marketing inbound\nEl marketing inbound es una metodología que atrae a los clientes creando contenido valioso y experiencias adaptadas a ellos.\nA diferencia del marketing tradicional, no interrumpe al público con anuncios, sino que responde a sus preguntas y necesidades.\n# El embudo de conversión\nEmbudo de conversión: representación de las etapas que recorre un usuario desde que conoce la marca hasta que compra.\nLas etapas principales son atracción, consideración, decisión y fidelización. Cada etapa necesita contenido diferente.\n# Buyer persona\nLa buyer persona es una representación semi ficticia del cliente ideal basada en datos reales y en algunas suposiciones.\nConocer a la buyer persona permite personalizar los mensajes y elegir los canales adecuados para cada segmento.\n# SEO\nEl SEO consiste en optimizar un sitio web para que aparezca en los primeros resultados orgánicos de los buscadores.\nLas palabras clave, la velocidad de carga y los enlaces entrantes son factores importantes para el posicionamiento.",
+   "file": "ejemplo",
+   "added": 1796058614571
+  }
+ ]
+}

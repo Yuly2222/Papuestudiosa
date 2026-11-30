@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papuestudiosa Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Lexend+Deca:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<aside class="sidebar" id="sidebar">
+  <a class="logo" href="#/inicio"><span class="logo-mark">P</span> Papuestudiosa</a>
+  <nav class="side-nav">
+    <a href="#/inicio" data-r="inicio">⌂ <span>Inicio</span></a>
+    <a href="#/apuntes" data-r="apuntes">▤ <span>Mis apuntes</span></a>
+    <a href="#/consultor" data-r="consultor">✦ <span>Consultor</span></a>
+    <a href="#/flashcards" data-r="flashcards">❐ <span>Flashcards</span></a>
+    <a href="#/quiz" data-r="quiz">✓ <span>Quizzes</span></a>
+    <a href="#/subir" data-r="subir">⇪ <span>Subir apuntes</span></a>
+  </nav>
+  <div class="side-title">Asignaturas</div>
+  <nav class="side-nav" id="subjects"></nav>
+  <a class="side-cta" href="#/subir">+ Subir apuntes</a>
+</aside>
+<div class="shell">
+  <header class="topbar">
+    <button class="icon-btn menu" id="menu" aria-label="Menú">☰</button>
+    <form class="search" id="search" role="search">
+      <input id="q" type="search" placeholder="Buscar en tus apuntes (por contenido)…" autocomplete="off">
+      <button aria-label="Buscar">⌕</button>
+    </form>
+    <a class="assist" href="#/consultor"><span class="spark">✦</span> Consultor</a>
+  </header>
+  <nav class="subnav">
+    <a class="brand" href="#/inicio">Papuestudiosa <b>Academy</b></a>
+    <a href="#/inicio" data-r="inicio">Inicio</a>
+    <a href="#/apuntes" data-r="apuntes">Mis apuntes</a>
+    <a href="#/consultor" data-r="consultor">Consultor</a>
+    <a href="#/flashcards" data-r="flashcards">Flashcards</a>
+    <a href="#/quiz" data-r="quiz">Quizzes</a>
+    <a href="#/subir" data-r="subir">Subir</a>
+  </nav>
+  <main id="view"><div class="card pad">Cargando apuntes…</div></main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/minisearch@6.3.0/dist/umd/index.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
