@@ -1,0 +1,4 @@
+# Solo se publica lo que la web necesita: index.html, app.js, styles.css, config.js y data/
+.claude
+supabase
+*.md
